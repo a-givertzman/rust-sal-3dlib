@@ -54,8 +54,13 @@ pub fn load(path: &Path, model_scale: f64) -> Result<TriMesh, Error> {
 
 /// Запись данных TriMesh в .stl файл
 pub fn write(path: &Path, mesh: &TriMesh) -> Result<(), Error> {
+    write_with_bytes(path, mesh).map(drop)
+}
+
+/// Записывает STL и возвращает тот же буфер для передачи клиенту.
+pub fn write_with_bytes(path: &Path, mesh: &TriMesh) -> Result<Vec<u8>, Error> {
     let error = Error::new("trimesh", "write");
-    
+
     let vertices = mesh.vertices();
     let triangles = mesh.indices().iter().map(|ids| {
         super::stl::facet(ids.map(|i| vertices[i as usize].as_vec3().to_array()))
@@ -69,7 +74,8 @@ pub fn write(path: &Path, mesh: &TriMesh) -> Result<(), Error> {
         .map_err(|err| error.pass_with(format!("File::create, path:{:?}", path), err.to_string()))?;
         
     buffer.write_all(&binary_stl)
-        .map_err(|err| error.pass_with(format!("buffer.write_all, path:{:?}", path), err.to_string()))
+        .map_err(|err| error.pass_with(format!("buffer.write_all, path:{:?}", path), err.to_string()))?;
+    Ok(binary_stl)
 }
 
 ///

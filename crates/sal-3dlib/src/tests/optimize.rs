@@ -98,10 +98,11 @@ fn check_path(label: &str, src: TriMesh, mut previous: BadFaces) -> bool {
     let bytes = stl::serialize(&vertices, &indices).unwrap();
     let path = std::env::temp_dir().join(format!("sal-{}-{:?}_opt.stl",
         std::process::id(), std::thread::current().id()));
-    trimesh::write(&path, &opt).unwrap();
+    let response = trimesh::write_with_bytes(&path, &opt).unwrap();
     let file = std::fs::read(&path).unwrap();
     let restored = trimesh::load(&path, 1.).unwrap();
     std::fs::remove_file(path).unwrap();
+    assert!(file == response, "{label} saved STL differs from response");
     assert!(file == bytes, "{label} STL writers differ");
     assert_eq!(bytes.len(), 84 + 50 * indices.len());
     assert_eq!(restored.indices().len(), indices.len());

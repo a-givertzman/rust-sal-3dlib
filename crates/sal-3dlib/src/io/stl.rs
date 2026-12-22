@@ -29,13 +29,16 @@ pub fn parse(data: &[u8]) -> Result<(Vec<[f32; 3]>, Vec<[usize; 3]>), Error> {
     Ok((vertices, indices))
 }
 
-// Нормаль относится к записанным координатам STL после округления до f32.
-// Вычисляем её в f64, как при повторном чтении тех же вершин в TriMesh.
-pub(super) fn facet(points: [[f32; 3]; 3]) -> stl_io::Triangle {
+/// Нормаль по записываемым координатам STL после округления до f32.
+/// Вычисляем её в f64, как при чтении в TriMesh. Для вырожденной грани возвращаем ноль.
+pub fn facet_normal(points: [[f32; 3]; 3]) -> [f32; 3] {
     let [a, b, c] = points.map(|p| Vec3::from(p.map(f64::from)));
-    let normal = Triangle::new(a, b, c).normal().unwrap_or(Vec3::ZERO);
+    Triangle::new(a, b, c).normal().unwrap_or(Vec3::ZERO).as_vec3().to_array()
+}
+
+pub(super) fn facet(points: [[f32; 3]; 3]) -> stl_io::Triangle {
     stl_io::Triangle {
-        normal: stl_io::Vector(normal.as_vec3().to_array()),
+        normal: stl_io::Vector(facet_normal(points)),
         vertices: points.map(stl_io::Vector),
     }
 }
