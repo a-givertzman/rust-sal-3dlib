@@ -1,11 +1,7 @@
-use crate::{
-    calculate_strength_bounded, calculate_strength_full,
-    io::trimesh::*,
-    tests::local_cache::{DisplacementBoundCache, DisplacementCache, LocalCache},
-};
+#![cfg(test)]
+
+use crate::{calculate_strength_bounded, calculate_strength_full, io::trimesh::load};
 use parry3d_f64::math::Vec3;
-use sal_3dlib_core::math::Bounds;
-use sal_core::dbg::Dbg;
 use std::{path::Path, sync::Arc, time::Instant};
 
 const SOFIA_FRAMES: [f64; 196] = [
@@ -26,89 +22,6 @@ const SOFIA_FRAMES: [f64; 196] = [
     128.3, 128.9, 129.5, 130.1, 130.7, 131.3, 131.9, 132.5, 133.1, 133.7, 134.3, 134.9, 135.5,
 ];
 
-#[test]
-pub fn strength_sofia_full() {
-    let path = "src/tests/assets/hull.stl";
-    let dbg = Dbg::new("test", "strength_sofia_full");
-    let mesh = load(Path::new(&path), 1000.).unwrap();
-    let draughts: Vec<_> = (200..=1200).map(|v| (v as f64) * 0.01).collect();
-    let t = Instant::now();
-    let result = calculate_strength_full(Arc::new(mesh), &SOFIA_FRAMES, &draughts);
-    let elapsed = t.elapsed();
-    let mut cache = DisplacementCache::new(&dbg, "src/tests/assets/displacement_cache_hull".into());
-    cache.init().unwrap();
-    for (draught, result_volume) in &result {
-        let target = cache.get_from_level(0., 0., *draught);
-        println!(
-            "{:.3} result:{:.3} target:{:.3} delta:{}",
-            draught,
-            result_volume,
-            target.volume,
-            (result_volume - target.volume).abs()
-        );
-    }
-    println!("{:?}", elapsed);
-    let check = |draught: f64, target: f64, epsilon: f64| {
-        let result = result.iter().filter(|v| v.0 == draught).next().unwrap().1;
-        assert!(
-            (target - result).abs() <= epsilon,
-            "target={:?} result={:?}",
-            target,
-            result
-        );
-    };
-    check(9.670, 17018.841, 10.);
-    check(10.920, 19369.986, 10.);
-    check(11.930, 21093.705, 10.);
-}
-
-#[test]
-fn strength_sofia_bounded() {
-    let path = "src/tests/assets/hull.stl";
-    let mesh = load(Path::new(path), 1000.).unwrap();
-    let dx = 65.25;
-    let draughts: Vec<_> = (200..=1200).map(|v| (v as f64) * 0.01).collect();
-    let t = Instant::now();
-    let result = calculate_strength_bounded(Arc::new(mesh), &SOFIA_FRAMES, &draughts);
-    let elapsed = t.elapsed();
-    let bounds = Bounds::from_array(&SOFIA_FRAMES, 0.).unwrap();
-    let cache = DisplacementBoundCache::new(
-        &Dbg::new("test", "strength_sofia"),
-        "src/tests/assets/disp_bounded_hull".into(),
-        dx,
-        bounds.clone(),
-    );
-    cache.init().unwrap();
-    println!("{:?}", elapsed);
-    let check = |draught: f64, epsilon: f64| {
-        let result: Vec<_> = result
-            .iter()
-            .map(|v| v.iter().filter(|v| v.0 == draught).next().unwrap().1)
-            .collect();
-        let target = cache.get(0., draught).unwrap();
-        let res = result.iter().zip(target.iter());
-        res.enumerate().for_each(|(i, (r, t))| {
-            let delta = (t - r).abs();
-            if delta > epsilon {
-                println!(
-                    "draught:{draught} frame:{i} x:({:.3}, {:.3}) target={:?} result={:?}",
-                    SOFIA_FRAMES[i],
-                    SOFIA_FRAMES[i + 1],
-                    t,
-                    r
-                );
-            }
-            /*    assert!(
-                (t - r).abs() <= epsilon,
-                "draught:{draught} frame:{i} x:({:.3}, {:.3}) target={:?} result={:?}",
-                SOFIA_FRAMES[i], SOFIA_FRAMES[i+1], t, r
-            )*/
-        });
-    };
-    (2..=12).for_each(|d| check(d as f64, 1.));
-}
-
-#[cfg(test)]
 mod comparison {
     use super::*;
     use crate::{calculate_hydrostatic, calculate_hydrostatic_steps, HullSlicer, Slice};
@@ -117,8 +30,9 @@ mod comparison {
 
     // Ошибка старого отсечения: грань z == hi входит и в слой, и в транзит.
     // Считаем ожидаемое отклонение независимо, вне замеров.
-    fn compare_rows(
-        slice: &Slice, old: &[(f64, f64)], new: &[(f64, f64)], frame: usize,
+    fn compare_rows<'a>(
+        slice: &Slice, old: &[(f64, f64)], new: impl ExactSizeIterator<Item = &'a (f64, f64)>,
+        frame: usize,
         base_shift: f64, output: impl Fn(f64) -> f64,
     ) -> usize {
         assert_eq!(old.len(), new.len(), "frame={frame}");
@@ -181,10 +95,13 @@ mod comparison {
             let new = slice.calculate_displacements(&levels);
             new_fixed += t.elapsed();
             assert_eq!(new.len(), levels.len());
-            changed += compare_rows(slice, &old, &new, frame, shift, |v| v.max(0.));
-            for (sum, &(_, v)) in total.iter_mut().zip(&new) {
-                *sum += v;
-            }
+            // Проверяем каждую шпацию и одновременно накапливаем объём корпуса.
+            let rows = new.iter().enumerate().map(|(i, row)| {
+                assert_eq!(row.0, levels[i], "{path} frame={frame} level={i}");
+                total[i] += row.1;
+                row
+            });
+            changed += compare_rows(slice, &old, rows, frame, shift, |v| v.max(0.));
 
             let t = Instant::now();
             let new = slice.calculate_displacements_by_steps(0.1);
@@ -207,7 +124,7 @@ mod comparison {
             old_auto += t.elapsed();
             new_auto += elapsed;
             assert_eq!(old.len(), new.len());
-            changed += compare_rows(slice, &old[1..end], &new[1..end], frame, 0., |v| v);
+            changed += compare_rows(slice, &old[1..end], new[1..end].iter(), frame, 0., |v| v);
             adaptive_points += end - 1;
         }
         assert!(adaptive_points > 0);
@@ -248,7 +165,7 @@ mod comparison {
         compare_sofia("src/tests/assets/Sofiya_4work.stl");
     }
 
-    fn box_slices(reverse: bool) -> Vec<Slice> {
+    fn box_mesh(reverse: bool) -> Arc<TriMesh> {
         let (mut vertices, mut indices) = Cuboid::new(Vec3::new(5., 2., 2.)).to_trimesh();
         for p in &mut vertices {
             p.z += 7.;
@@ -258,8 +175,43 @@ mod comparison {
                 face.swap(1, 2);
             }
         }
-        let mesh = Arc::new(TriMesh::new(vertices, indices).unwrap());
-        let slices = HullSlicer::new(mesh).slice(&[-5., 0., 5.]);
+        Arc::new(TriMesh::new(vertices, indices).unwrap())
+    }
+
+    // София проверяется в compare_sofia. Для публичных функций используем
+    // независимый эталон: длина 10, ширина 4, днище z=5, палуба z=9.
+    #[test]
+    fn strength_full() {
+        let levels = [4., 5., 6.25, 9., 10.];
+        let full = calculate_strength_full(box_mesh(false), &[-5., -2., 5.], &levels);
+        assert_eq!(full.len(), levels.len());
+        for (&z, (level, volume)) in levels.iter().zip(full) {
+            assert_eq!(level, z);
+            assert!((volume - 40. * (z - 5.).clamp(0., 4.)).abs() < 1e-9,
+                "z={z} volume={volume}");
+        }
+    }
+
+    #[test]
+    fn strength_bounded() {
+        // Разные длины выявляют перестановку шпаций даже при верной сумме.
+        let frames = [-5., -4., -1., 5.];
+        let levels = [5.5, 7., 8.5, 9.5];
+        let bounded = calculate_strength_bounded(box_mesh(true), &frames, &levels);
+        assert_eq!(bounded.len(), frames.len() - 1);
+        for (span, rows) in frames.windows(2).zip(bounded) {
+            let area = (span[1] - span[0]) * 4.;
+            assert_eq!(rows.len(), levels.len());
+            for (&z, (level, volume)) in levels.iter().zip(rows) {
+                assert_eq!(level, z);
+                assert!((volume - area * (z - 5.).clamp(0., 4.)).abs() < 1e-9,
+                    "span={span:?} z={z} volume={volume}");
+            }
+        }
+    }
+
+    fn box_slices(reverse: bool) -> Vec<Slice> {
+        let slices = HullSlicer::new(box_mesh(reverse)).slice(&[-5., 0., 5.]);
         assert_eq!(slices.len(), 2);
         slices
     }
@@ -273,7 +225,7 @@ mod comparison {
             // R75 теряет знак базы и на втором уровне получает 20 - 20.
             assert!((shift + 40.).abs() < 1e-9);
             assert!(old[1].1.abs() < 1e-9);
-            compare_rows(&slice, &old, &new, 0, shift, |v| v.max(0.));
+            compare_rows(&slice, &old, new.iter(), 0, shift, |v| v.max(0.));
             for (z, v) in new.into_iter().chain(slice.calculate_displacements_by_steps(0.5)) {
                 assert!((v - 20. * (z - 5.).clamp(0., 4.)).abs() < 1e-9, "z={z} v={v}");
             }
@@ -291,12 +243,12 @@ mod comparison {
             assert!((raw[1].1 + 20.).abs() < 1e-9);
             assert_eq!(actual[1].1, 0.);
             assert!((actual[2].1 - 10.).abs() < 1e-9);
-            compare_rows(&slice, &raw, &actual, 0, shift, |v| v.max(0.));
+            compare_rows(&slice, &raw, actual.iter(), 0, shift, |v| v.max(0.));
 
             let levels = [5., 6., 7., 8., 9., 10.];
             let (old, shift) = slice.previous_displacements_raw(&levels);
             let new = slice.calculate_displacements(&levels);
-            compare_rows(&slice, &old, &new, 0, shift, |v| v.max(0.));
+            compare_rows(&slice, &old, new.iter(), 0, shift, |v| v.max(0.));
             assert!((old[4].1 - 100.).abs() < 1e-9);
             assert!((new[4].1 - 80.).abs() < 1e-9);
             for (z, v) in new.into_iter()

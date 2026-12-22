@@ -507,3 +507,37 @@ fn hydrostatic_steps_tangent_waterline() {
         );
     }
 }
+
+#[test]
+fn collinear_face_on_closed_tetrahedron() {
+    // x+y+z <= 2 в первом октанте. Боковую грань делим в середине
+    // ребра OZ. Грань OMZ замыкает два коротких ребра на одно длинное.
+    let vertices = vec![Vec3::ZERO, Vec3::X * 2., Vec3::Y * 2., Vec3::Z * 2., Vec3::Z];
+    let faces = vec![[0, 4, 3], [0, 1, 4], [4, 1, 3], [0, 2, 1], [0, 3, 2], [1, 2, 3]];
+    let mesh = TriMesh::new(vertices, faces).unwrap();
+    let expanded = crate::expand_closed_ship_trimesh(&mesh, 0.125);
+    assert_eq!(expanded.indices().len(), mesh.indices().len());
+    // В M обе определённые нормали направлены вдоль -Y. Вклада +Z нет.
+    assert!(expanded.vertices().contains(&Vec3::new(0., -0.125, 1.)));
+
+    let levels = [0., 1., 2.];
+    let hull = crate::HullSlicer::new(std::sync::Arc::new(mesh.clone()));
+    let slices = hull.slice(&[0., 2.]);
+    let fixed = slices[0].calculate_displacements(&levels);
+    let adaptive = slices[0].calculate_displacements_by_steps(0.25);
+    for &(z, v) in &adaptive[1..adaptive.len() - 1] {
+        assert!((v - (8. - (2. - z).powi(3)) / 6.).abs() < 1e-10);
+    }
+    crate::calculate_hydrostatic_steps::<true>(&mesh, Vec3::ZERO, 0., 0., &levels,
+        |i, hydro, (area, _), _, _| {
+            let h = 2. - levels[i];
+            let cap = h.powi(3) / 6.;
+            let volume = 4. / 3. - cap;
+            let moment = Vec3::new(1., -1., 1.) * (2. / 3. - cap * h / 4.)
+                - Vec3::Z * (cap * levels[i]);
+            assert!((fixed[i].1 - volume).abs() < 1e-10);
+            assert!((hydro.volume - volume).abs() < 1e-10);
+            assert!((hydro.center_of_buoyancy * hydro.volume - moment).length() < 1e-10);
+            assert!((area - h * h / 2.).abs() < 1e-10);
+        });
+}

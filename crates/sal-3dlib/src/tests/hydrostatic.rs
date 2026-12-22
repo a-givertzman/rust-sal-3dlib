@@ -17,7 +17,6 @@ fn hydrostatic_waterline_inertia_sofia2() {
 
 fn compare_hydrostatic_steps(path: &str) {
     let mesh = load(Path::new(path), 1000.).unwrap();
-    let dx = 65.25;
     let heel_steps = vec![
         -60., -50., -45., -40., -35., -30., -25., -20., -15., -10., -5., -2., -1., -0.5, -0.2, 0.,
         0.2, 0.5, 1., 2., 5., 10., 15., 20., 25., 30., 35., 40., 45., 50., 60.,
@@ -27,7 +26,13 @@ fn compare_hydrostatic_steps(path: &str) {
         0.5, 1., 2., 3., 5., 7.5, 10., 12.5, 20., 25., 30., 40.,
     ];
     let draught_steps: Vec<_> = (1..=28).map(|v| (v as f64) * 0.5).collect();
-    let origin = Vec3::new(dx, 0., 0.);
+    compare_grid(path, &mesh, &heel_steps, &trim_steps, &draught_steps);
+}
+
+// Обе сетки содержат по одному нулевому углу для проверки габаритов.
+pub(super) fn compare_grid(path: &str, mesh: &parry3d_f64::shape::TriMesh,
+                           heel_steps: &[f64], trim_steps: &[f64], draught_steps: &[f64]) {
+    let origin = Vec3::new(65.25, 0., 0.);
     const FIELDS: [&str; 15] = [
         "area", "center.x", "center.y", "center.z", "ix", "iy",
         "volume", "V*Xc", "V*Yc", "V*Zc", "Xc", "Yc", "Zc", "length", "width",
@@ -38,8 +43,8 @@ fn compare_hydrostatic_steps(path: &str) {
     let mut details: [String; FIELDS.len()] = Default::default();
     let mut old_time = Duration::ZERO;
     let mut new_time = Duration::ZERO;
-    for &heel in &heel_steps {
-        for &trim in &trim_steps {
+    for &heel in heel_steps {
+        for &trim in trim_steps {
             let upright = heel == 0. && trim == 0.;
             // Учитываем подготовку серии, интервалы между вызовами compare
             // и завершение серии. Внутри compare новый расчёт приостановлен.
@@ -56,7 +61,7 @@ fn compare_hydrostatic_steps(path: &str) {
                     inverse.transform_point(Vec3::ZERO),
                     inverse.transform_vector(Vec3::Z).normalize(),
                 );
-                let mut cut = plane.slice_mesh(&mesh);
+                let mut cut = plane.slice_mesh(mesh);
                 // До преобразования рёбер: hydrostatics использует точку
                 // ватерлинии и треугольники в одной системе координат.
                 let old = cut.hydrostatics();
@@ -118,9 +123,9 @@ fn compare_hydrostatic_steps(path: &str) {
                 resumed = Instant::now();
             };
             if upright {
-                calculate_hydrostatic_steps::<true>(&mesh, origin, heel, trim, &draught_steps, compare);
+                calculate_hydrostatic_steps::<true>(mesh, origin, heel, trim, draught_steps, compare);
             } else {
-                calculate_hydrostatic_steps::<false>(&mesh, origin, heel, trim, &draught_steps, compare);
+                calculate_hydrostatic_steps::<false>(mesh, origin, heel, trim, draught_steps, compare);
             }
             new_time += resumed.elapsed();
         }
@@ -130,7 +135,7 @@ fn compare_hydrostatic_steps(path: &str) {
     println!("{path} points={} old={old_s:.6}s new={new_s:.6}s speedup={:.3}x",
              checked[6], old_s / new_s);
     for (field, name) in FIELDS.iter().enumerate() {
-        let expected = if field < 13 { 31 * 28 * 28 } else { 28 };
+        let expected = if field < 13 { heel_steps.len() * trim_steps.len() * draught_steps.len() } else { draught_steps.len() };
         assert_eq!(checked[field], expected, "{path} {name}");
         println!(
             "{path} new/old {name} outside={}/{} max_delta_over_limit={} {}",

@@ -11,7 +11,7 @@ pub fn expand_closed_ship_trimesh(mesh: &TriMesh, offset: f64) -> TriMesh {
     let mut vertex_to_faces = vec![Vec::new(); vertices.len()];
 
     // 1. Предрасчет плоскостей всех граней
-    for (face_idx, &triangle) in indices.iter().enumerate() {
+    for &triangle in indices {
         let [idx0_u32, idx1_u32, idx2_u32] = triangle;
         let idx0 = idx0_u32 as usize;
         let idx1 = idx1_u32 as usize;
@@ -28,11 +28,13 @@ pub fn expand_closed_ship_trimesh(mesh: &TriMesh, offset: f64) -> TriMesh {
         if normal.length_squared() > 1e-12 {
             normal = normal.normalize();
         } else {
-            normal = Vec3::Z; // Защитный дефолт для вырожденных треугольников
+            // Без устойчивой нормали грань не задаёт плоскость смещения.
+            continue;
         }
 
         // Вычисляем смещенное d плоскости (уравнение плоскости: n · x = d)
         let shifted_d = normal.dot(p0) + offset;
+        let face_idx = face_planes.len();
         face_planes.push(Plane { normal, d: shifted_d });
 
         // Строим карту смежности вершин и граней

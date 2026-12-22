@@ -1,3 +1,4 @@
+use parry3d_f64::{math::Vec3, shape::Triangle};
 use std::io::Cursor;
 use sal_core::error::Error;
 
@@ -27,6 +28,18 @@ pub fn parse(data: &[u8]) -> Result<(Vec<[f32; 3]>, Vec<[usize; 3]>), Error> {
     
     Ok((vertices, indices))
 }
+
+// Нормаль относится к записанным координатам STL после округления до f32.
+// Вычисляем её в f64, как при повторном чтении тех же вершин в TriMesh.
+pub(super) fn facet(points: [[f32; 3]; 3]) -> stl_io::Triangle {
+    let [a, b, c] = points.map(|p| Vec3::from(p.map(f64::from)));
+    let normal = Triangle::new(a, b, c).normal().unwrap_or(Vec3::ZERO);
+    stl_io::Triangle {
+        normal: stl_io::Vector(normal.as_vec3().to_array()),
+        vertices: points.map(stl_io::Vector),
+    }
+}
+
 /// Сериализация в массив бинарных данных в формате бинарного stl
 pub fn serialize(vertices: &[[f32; 3]], indices: &[[usize; 3]]) -> Result<Vec<u8>, Error> {
     let error = Error::new("io.stl", "serialize_stl");
@@ -47,44 +60,10 @@ pub fn serialize(vertices: &[[f32; 3]], indices: &[[usize; 3]]) -> Result<Vec<u8
             )));
         }
 
-        let v0 = vertices[i0];
-        let v1 = vertices[i1];
-        let v2 = vertices[i2];
-
-        // 2. Векторы сторон треугольника: u = v1 - v0, v = v2 - v0
-        let u = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
-        let v = [v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]];
-
-        // 3. Вычисление векторного произведения (Cross Product) для получения перпендикуляра
-        let mut nx = u[1] * v[2] - u[2] * v[1];
-        let mut ny = u[2] * v[0] - u[0] * v[2];
-        let mut nz = u[0] * v[1] - u[1] * v[0];
-
-        // 4. Нормализация вектора нормали
-        let length = (nx * nx + ny * ny + nz * nz).sqrt();
-        if length > f32::EPSILON { // Проверка на нулевую длину (вырожденный треугольник)
-            nx /= length;
-            ny /= length;
-            nz /= length;
-        } else {
-            // Если треугольник вырожденный (точки на одной прямой), задаем дефолтную нормаль
-            nx = 0.0;
-            ny = 0.0;
-            nz = 1.0;
-        }
-
-        // 5. Формируем структуру треугольника для stl_io
-        triangles.push(stl_io::Triangle {
-            normal: stl_io::Vector([nx, ny, nz]),
-            vertices: [
-                stl_io::Vector(v0),
-                stl_io::Vector(v1),
-                stl_io::Vector(v2),
-            ],
-        });
+        triangles.push(facet([vertices[i0], vertices[i1], vertices[i2]]));
     }
 
-    // 6. Запись в бинарный STL-формат в буфер памяти
+    // Запись в бинарный STL-формат в буфер памяти
     let mut binary_stl = Vec::new();
     stl_io::write_stl(&mut binary_stl, triangles.iter())
         .map_err(|err| error.pass_with("stl_io::write_stl", err.to_string()))?;

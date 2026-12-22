@@ -56,32 +56,13 @@ pub fn load(path: &Path, model_scale: f64) -> Result<TriMesh, Error> {
 pub fn write(path: &Path, mesh: &TriMesh) -> Result<(), Error> {
     let error = Error::new("trimesh", "write");
     
-    let (result, empty_normals): (Vec<_>, Vec<_>) = mesh
-        .triangles()
-        .map(|t| (t.normal(), t))
-        .partition(|(n, _)| n.is_some());
-        
-    if !empty_normals.is_empty() {
-        return Err(error.err(format!("calculate normal error, path:{:?}", path)));
-    }
-    
-    let triangles: Vec<_> = result
-        .into_iter()
-        .map(|(n, t)| {
-            let n = n.unwrap();
-            // В parry3d_f64 нормали и точки возвращаются как f64 (Vec3), приводим к f32 для STL
-            let normal = stl_io::Vector([n.x as f32, n.y as f32, n.z as f32]);
-            let vertices = [
-                stl_io::Vector([t.a.x as f32, t.a.y as f32, t.a.z as f32]),
-                stl_io::Vector([t.b.x as f32, t.b.y as f32, t.b.z as f32]),
-                stl_io::Vector([t.c.x as f32, t.c.y as f32, t.c.z as f32]),
-            ];
-            stl_io::Triangle { normal, vertices }
-        })
-        .collect();
-        
+    let vertices = mesh.vertices();
+    let triangles = mesh.indices().iter().map(|ids| {
+        super::stl::facet(ids.map(|i| vertices[i as usize].as_vec3().to_array()))
+    });
+
     let mut binary_stl = Vec::<u8>::new();
-    stl_io::write_stl(&mut binary_stl, triangles.iter())
+    stl_io::write_stl(&mut binary_stl, triangles)
         .map_err(|err| error.pass_with("stl_io::write_stl", err.to_string()))?;
         
     let mut buffer = std::fs::File::create(path)
@@ -118,17 +99,6 @@ pub fn build(vertices: &[[f32; 3]], indicies: &[[usize; 3]]) -> Result<TriMesh, 
 
 /// get data from trimesh
 pub fn data(mesh: &TriMesh) -> Result<(Vec<[f32; 3]>, Vec<[usize; 3]>), Error> {
-    let error = Error::new("trimesh", "data");
-    
-    let (_, empty_normals): (Vec<_>, Vec<_>) = mesh
-        .triangles()
-        .map(|t| (t.normal(), t))
-        .partition(|(n, _)| n.is_some());
-        
-    if !empty_normals.is_empty() {
-        return Err(error.err(format!("calculate normal error")));
-    }
-    
     // 1. Выгружаем вершины
     let vertices = mesh
         .vertices()
