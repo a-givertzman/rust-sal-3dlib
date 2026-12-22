@@ -1,4 +1,3 @@
-use super::clip_axis_to_buffer;
 use parry3d_f64::math::Vec3;
 use std::ops::Range;
 
@@ -9,186 +8,127 @@ pub struct Slice {
     pub points: Vec<Vec3>,
     pub poly_ranges: Vec<Range<usize>>,
 }
-//
+
 impl Slice {
-    /// Внутренний метод: объем конкретного многоугольника ниже z_wl
+    /// Объёмы шпации для заданных неубывающих уровней Z.
     pub fn calculate_displacements(&self, z_levels: &[f64]) -> Vec<(f64, f64)> {
         if z_levels.is_empty() {
             return Vec::new();
         }
-        // 1. Считаем начальный объем для самой нижней точки (база)
-        let mut current_v = self.calculate_single_volume(z_levels[0]);
-        // 2. Параллельно вычисляем приращения (dV) для каждого слоя
-        let layer_volumes: Vec<f64> = z_levels
-            .windows(2)
-            .map(|w| {
-                let z_low = w[0];
-                let z_high = w[1];
-                let dz = z_high - z_low;
-                let mut d_vol = 0.0;
-
-                let mut buf_in = [Vec3::ZERO; 16];
-                let mut buf_above = [Vec3::ZERO; 16];
-
-                for range in &self.poly_ranges {
-                    let poly = &self.points[range.start..range.end];
-
-                    // --- ЧАСТЬ 1: Фрагменты внутри слоя ---
-                    // Отсекаем всё, что выше z_high, а затем из результата берем то, что выше z_low
-                    let n_tmp = clip_axis_to_buffer(poly, &mut buf_above, 2, z_high, true);
-                    if n_tmp >= 3 {
-                        let n_in =
-                            clip_axis_to_buffer(&buf_above[..n_tmp], &mut buf_in, 2, z_low, false);
-                        if n_in >= 3 {
-                            let p0 = buf_in[0];
-                            for i in 1..n_in - 1 {
-                                let p1 = buf_in[i];
-                                let p2 = buf_in[i + 1];
-                                let area_xy = 0.5
-                                    * ((p1.x - p0.x) * (p2.y - p0.y)
-                                        - (p2.x - p0.x) * (p1.y - p0.y));
-                                // Высота считается от Z_low (честный "скос")
-                                let depth =
-                                    ((p0.z - z_low) + (p1.z - z_low) + (p2.z - z_low)) / 3.0;
-                                d_vol += area_xy * depth;
-                            }
-                        }
-                    }
-
-                    // --- ЧАСТЬ 2: Фрагменты выше слоя (Транзит) ---
-                    // Берем части полигона, которые строго выше z_high
-                    let n_above = clip_axis_to_buffer(poly, &mut buf_above, 2, z_high, false);
-                    if n_above >= 3 {
-                        let p0 = buf_above[0];
-                        let mut area_above = 0.0;
-                        for i in 1..n_above - 1 {
-                            area_above += 0.5
-                                * ((buf_above[i].x - p0.x) * (buf_above[i + 1].y - p0.y)
-                                    - (buf_above[i + 1].x - p0.x) * (buf_above[i].y - p0.y));
-                        }
-                        // Весь этот "пояс" проходит через слой вертикально
-                        d_vol += area_above * dz;
-                    }
-                }
-                d_vol
-            })
-            .collect();
-
-        // 3. Сборка результатов
-        let mut results = Vec::with_capacity(z_levels.len());
-        results.push((z_levels[0], current_v));
-
-        for (i, d_v) in layer_volumes.into_iter().enumerate() {
-            current_v += d_v;
-            results.push((z_levels[i + 1], current_v.max(0.0)));
-        }
-
+        let mut results = vec![(0., 0.); z_levels.len()];
+        self.calculate_layers(z_levels, &mut results);
         results
     }
-    ///
+
+    /// Адаптивная сетка с крайними точками для интерполяции.
     pub fn calculate_displacements_by_steps(&self, step: f64) -> Vec<(f64, f64)> {
-        if step < 0. || self.points.is_empty() {
+        if step <= 0. || self.points.is_empty() {
             return Vec::new();
         }
-        // мин и макс осадки
-        let (draught_min, draught_max) = self
-            .points
-            .iter()
-            .fold((f64::MAX, f64::MIN), |(draught_min, draught_max), p| {
-                (draught_min.min(p.z), draught_max.max(p.z))
-            });
-        // расчет объема слоя
-        let slice_volume = |z_low: f64, z_high: f64| {
-            assert!(z_low < z_high);
-            let dz = z_high - z_low;
-            let mut d_vol = 0.0;
-
-            let mut buf_in = [Vec3::ZERO; 16];
-            let mut buf_above = [Vec3::ZERO; 16];
-
-            for range in &self.poly_ranges {
-                let poly = &self.points[range.start..range.end];
-
-                // --- ЧАСТЬ 1: Фрагменты внутри слоя ---
-                // Отсекаем всё, что выше z_high, а затем из результата берем то, что выше z_low
-                let n_tmp = clip_axis_to_buffer(poly, &mut buf_above, 2, z_high, true);
-                if n_tmp >= 3 {
-                    let n_in =
-                        clip_axis_to_buffer(&buf_above[..n_tmp], &mut buf_in, 2, z_low, false);
-                    if n_in >= 3 {
-                        let p0 = buf_in[0];
-                        for i in 1..n_in - 1 {
-                            let p1 = buf_in[i];
-                            let p2 = buf_in[i + 1];
-                            let area_xy = 0.5
-                                * ((p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y));
-                            // Высота считается от Z_low (честный "скос")
-                            let depth = ((p0.z - z_low) + (p1.z - z_low) + (p2.z - z_low)) / 3.0;
-                            d_vol += area_xy * depth;
-                        }
-                    }
-                }
-
-                // --- ЧАСТЬ 2: Фрагменты выше слоя (Транзит) ---
-                // Берем части полигона, которые строго выше z_high
-                let n_above = clip_axis_to_buffer(poly, &mut buf_above, 2, z_high, false);
-                if n_above >= 3 {
-                    let p0 = buf_above[0];
-                    let mut area_above = 0.0;
-                    for i in 1..n_above - 1 {
-                        area_above += 0.5
-                            * ((buf_above[i].x - p0.x) * (buf_above[i + 1].y - p0.y)
-                                - (buf_above[i + 1].x - p0.x) * (buf_above[i].y - p0.y));
-                    }
-                    // Весь этот "пояс" проходит через слой вертикально
-                    d_vol += area_above * dz;
-                }
-            }
-            d_vol
-        };
-        // считаем объем слоев
-        let mut layer_volumes = Vec::new();
-        let mut current_step = step / 30.; // сначала идем с маленьким шагом
-                                                // на маленьких осадках кривая не линейная
+        let (draught_min, draught_max) = self.points.iter().fold(
+            (f64::MAX, f64::MIN),
+            |(lo, hi), p| (lo.min(p.z), hi.max(p.z)),
+        );
+        let mut levels = Vec::new();
+        let mut results = vec![(f64::MIN, 0.)];
+        let mut current_step = step / 30.;
         let mut draught = draught_min;
         let mut next_draught = draught + current_step;
-        while next_draught < draught_max {
-            layer_volumes.push((next_draught, slice_volume(draught, next_draught)));
-     //       dbg!(draught, current_step);
+        // Как в исходной сетке, два первых интервала имеют одинаковый шаг.
+        while draught < draught_max {
+            levels.push(draught);
+            results.push((0., 0.));
+            assert!(next_draught > draught);
             draught = next_draught;
             next_draught = draught + current_step;
-            current_step = (current_step*1.5).min(step);
+            current_step = (current_step * 1.5).min(step);
         }
-        layer_volumes.push((draught_max, slice_volume(draught, draught_max)));
-        //  Сборка результатов
-        let mut results = vec![(f64::MIN, 0.), (draught_min, 0.)];
-        let full_volume = layer_volumes.into_iter().fold(0., |full_volume, (level, volume)| {
-            let full_volume = full_volume + volume;
-            results.push((level, full_volume));
-            full_volume
-        });
+        levels.push(draught_max);
+        results.push((0., 0.));
+        let full_volume = self.calculate_layers(&levels, &mut results[1..]);
         results.push((f64::MAX, full_volume));
         results
     }
-    /// Честный расчет объема для начальной точки
-    fn calculate_single_volume(&self, z_wl: f64) -> f64 {
-        let mut poly_buffer = [Vec3::ZERO; 16];
-        let mut total_vol = 0.0;
+
+    // До сборки в каждой паре хранятся ориентированная площадь проекции
+    // фрагментов слоя и утроенная поправка объёма относительно его верха.
+    fn calculate_layers(&self, levels: &[f64], layers: &mut [(f64, f64)]) -> f64 {
+        let mut indices = [0usize; 16];
+        let mut buf_in = [Vec3::ZERO; 16];
         for range in &self.poly_ranges {
-            let poly = &self.points[range.start..range.end];
-            let n = clip_axis_to_buffer(poly, &mut poly_buffer, 2, z_wl, true);
-            if n < 3 {
-                continue;
+            let poly = &self.points[range.clone()];
+            let mut first = levels.len();
+            let mut last = 0;
+            for (i, p) in poly.iter().enumerate() {
+                let k = levels.partition_point(|&z| z < p.z);
+                indices[i] = k;
+                first = first.min(k);
+                last = last.max(k);
             }
-            let p0 = poly_buffer[0];
-            for i in 1..n - 1 {
-                let p1 = poly_buffer[i];
-                let p2 = poly_buffer[i + 1];
-                let area_xy = 0.5 * ((p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y));
-                let depth = ((z_wl - p0.z) + (z_wl - p1.z) + (z_wl - p2.z)) / 3.0;
-                total_vol += area_xy * depth;
+
+            // Выпуклый фрагмент после отсечения по X имеет два перехода
+            // через ватерлинию. В первом слое нижних пересечений ещё нет.
+            let mut ends = [Vec3::ZERO; 2];
+            let mut lo = levels[0];
+            let end = (last + 1).min(levels.len());
+            for index in first..end {
+                let hi = levels[index];
+                let lower = lo - hi;
+                let [prev_from, prev_to] = ends;
+                let mut len = 0;
+                for i in 0..poly.len() {
+                    let j = (i + 1) % poly.len();
+                    let (ki, kj) = (indices[i], indices[j]);
+                    let a = poly[i];
+                    // Интервал (lo, hi] относит горизонтальную грань к одному слою.
+                    if ki == index {
+                        buf_in[len] = Vec3::new(a.x, a.y, a.z - hi);
+                        len += 1;
+                    }
+                    if ki < index && kj >= index {
+                        buf_in[len] = Vec3::new(prev_to.x, prev_to.y, lower);
+                        len += 1;
+                    }
+                    if (ki > index) != (kj > index) {
+                        let b = poly[j];
+                        let t = ((hi - a.z) / (b.z - a.z)).clamp(0., 1.);
+                        let hit = Vec3::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, 0.);
+                        ends[(kj > index) as usize] = hit;
+                        buf_in[len] = hit;
+                        len += 1;
+                    }
+                    if ki >= index && kj < index {
+                        buf_in[len] = Vec3::new(prev_from.x, prev_from.y, lower);
+                        len += 1;
+                    }
+                }
+
+                let (area_delta, volume_delta) = &mut layers[index];
+                let p = buf_in[0];
+                for pair in buf_in[1..len].windows(2) {
+                    let (q, r) = (pair[0], pair[1]);
+                    let s = ((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)) * 0.5;
+                    *area_delta += s;
+                    *volume_delta += s * (p.z + q.z + r.z);
+                }
+                lo = hi;
             }
         }
-        total_vol.abs()
+
+        // Первый уровень включает всю нижнюю часть шпации. На дне объём
+        // равен нулю, но площадь уже нужна для призмы следующего слоя.
+        let mut area = -layers[0].0;
+        // При смене обхода граней база и приращения меняют знак вместе.
+        // Как в гидростатике, модуль берём только при выдаче объёма.
+        let mut volume = layers[0].1 / 3.;
+        let mut lo = levels[0];
+        layers[0] = (lo, volume.abs());
+        for (&hi, layer) in levels[1..].iter().zip(&mut layers[1..]) {
+            volume += area * (hi - lo) + layer.1 / 3.;
+            area -= layer.0;
+            *layer = (hi, volume.abs());
+            lo = hi;
+        }
+        layers[layers.len() - 1].1
     }
 }

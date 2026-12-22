@@ -415,3 +415,95 @@ fn create_tetrahedron(a: f64, desc: &'static str) -> TestScene {
         description: desc,
     }
 }
+
+#[test]
+fn hydrostatic_steps_flat_bottom() {
+    let origin = Vec3::new(12., -3., 5.);
+    let scene = create_box(10., 4., 4., origin + Vec3::Z * 2., "Offset tank");
+    // Уровень дна может входить в сетку или предшествовать первому запросу.
+    let levels = [0., 1., 2., 3., 4., 5.];
+    for grid in [&levels[..], &levels[1..]] {
+        let mut count = 0;
+        crate::calculate_hydrostatic_steps::<true>(
+            &scene.mesh, origin, 0., 0., grid,
+            |i, hydro, (area, _), (ix, iy), size| {
+                assert_eq!(i, count);
+                count += 1;
+                let h = grid[i].min(4.);
+                assert!((hydro.volume - 40. * h).abs() < 1e-9);
+                if h > 0. {
+                    let expected = Vec3::new(12., 3., 5. + h / 2.);
+                    assert!((hydro.center_of_buoyancy - expected).length() < 1e-9);
+                }
+                if h < 4. {
+                    assert!((area - 40.).abs() < 1e-9);
+                    assert!((ix - 40. * 16. / 12.).abs() < 1e-9);
+                    assert!((iy - 40. * 100. / 12.).abs() < 1e-9);
+                    assert_eq!(size, (10., 4.));
+                } else {
+                    assert_eq!((area, ix, iy), (0., 0., 0.));
+                }
+            },
+        );
+        assert_eq!(count, grid.len());
+    }
+}
+
+#[test]
+fn hydrostatic_steps_match_independent_cuts() {
+    use crate::{calculate_hydrostatic, calculate_hydrostatic_steps, calculate_inertia,
+                calculate_waterline, calculate_waterline_size};
+    let center = Vec3::new(1.25, -0.75, 0.);
+    let levels = [-12., -1.5, -0.25, 0., 0.3, 0.9, 1.7, 2., 4., 12.];
+    for scene in [
+        create_box(6., 4., 3., Vec3::new(1., -2., 1.), "Offset box"),
+        create_pyramid(2., "Pyramid"),
+        create_two_islands("Islands"),
+    ] {
+        let mesh = &scene.mesh;
+        for (heel, trim) in [(0., 0.), (30., 10.), (-60., -15.)] {
+            calculate_hydrostatic_steps::<true>(mesh, center, heel, trim, &levels,
+                |i, hydro, (area, c), (ix, iy), size| {
+                    let t = levels[i];
+                    let (v, b) = calculate_hydrostatic(mesh, center, heel, trim, t);
+                    let (a, w) = calculate_waterline(mesh, center, heel, trim, t);
+                    let (x, y) = calculate_inertia(mesh, center, heel, trim, t);
+                    assert!((hydro.volume - v).abs() < 1e-8);
+                    assert!((hydro.center_of_buoyancy * hydro.volume - b * v).length() < 1e-8);
+                    assert!((area - a).abs() < 1e-8);
+                    assert!((c * area - w * a).length() < 1e-8);
+                    assert!((ix - x).abs() < 1e-8 && (iy - y).abs() < 1e-8);
+                    if heel == 0. && trim == 0. {
+                        let (length, width) = calculate_waterline_size(mesh, t);
+                        assert!((size.0 - length).abs() < 1e-8);
+                        assert!((size.1 - width).abs() < 1e-8);
+                    }
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn hydrostatic_steps_tangent_waterline() {
+    let scene = create_box(2., 2., 2., Vec3::ZERO, "Tangent");
+    for (heel, trim) in [(45., 0.), (30., 10.)] {
+        let pose = crate::position(&Vec3::ZERO, heel, trim, 0.);
+        let bottom = scene.mesh.vertices().iter()
+            .map(|&v| pose.transform_point(v).z)
+            .fold(f64::INFINITY, f64::min);
+        let t = bottom / pose.transform_vector(Vec3::Z).z;
+        let (_, expected) = crate::calculate_waterline(&scene.mesh, Vec3::ZERO, heel, trim, t);
+        crate::calculate_hydrostatic_steps::<false>(
+            &scene.mesh, Vec3::ZERO, heel, trim, &[t, 0.],
+            |i, hydro, (area, center), _, _| {
+                if i == 0 {
+                    assert!(area < 1e-9 && hydro.volume < 1e-9);
+                    assert!((center - expected).length() < 1e-8);
+                } else {
+                    assert!((hydro.volume - 4.).abs() < 1e-8);
+                }
+            },
+        );
+    }
+}

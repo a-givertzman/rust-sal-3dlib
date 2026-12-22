@@ -41,23 +41,28 @@ impl<T: PartialOrd> Cache<T> {
     /// Panic occurs if the reader produces a non-comparable value (e. g. _NaN_).
     /// qnt_keys >= vals len
     /// vals len < 2
-    pub fn init(&self, vals: Vec<Vec<T>>) -> Result<(), Error>
+    pub fn init(&self, mut vals: Vec<Vec<T>>) -> Result<(), Error>
     where
         T: FromStr<Err = ParseFloatError> + Clone + Default + std::fmt::Display,
     {
         assert!(vals.len() > 1);
         assert!(vals[0].len() > 1);
-        let keys: Vec<_> = (0..vals[0].len())
-            .map(|i| {
-                // выбираем столбец по его индексу
-                let mut data: Vec<_> = vals.iter().map(|v| v[i].clone()).collect();
-                data.sort_by(|a, b| a.partial_cmp(b).unwrap());
-                data.dedup();
-                data
-            })
+        let mut keys: Vec<Vec<T>> = (0..vals[0].len())
+            .map(|_| Vec::with_capacity(vals.len()))
             .collect();
+        for row in &vals {
+            for (column, value) in keys.iter_mut().zip(row) {
+                column.push(value.clone());
+            }
+        }
+        for column in &mut keys {
+            column.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            column.dedup();
+        }
+        // Любой префикс ключей образует непрерывный диапазон строк.
+        vals.sort_by(|a, b| a.partial_cmp(b).unwrap());
         self.table
-            .set(vals.clone())
+            .set(vals)
             .map_err(|_| Error::new("Cache", "init").err("table.set error: already set"))?;
         self.keys
             .set(keys)
@@ -90,58 +95,31 @@ impl Cache<f64> {
             .get()
             .unwrap_or_else(|| panic!("{}.{} | Error: no keys!", self.dbg, "get"));
         // пары значений для каждого индекса, между которыми попадает ключ
-        let pairs: Vec<_> = query
-            .iter()
-            .enumerate()
-            .map(|(key_i, key)| {
-                let keys = &keys[key_i];
-                if keys.contains(key) {
-                    // ключ совпадает с одним из значений, возвращаем его
-                    return vec![*key];
-                }
-                if keys.first().unwrap() > key {
-                    // ключ вышел за пределы значений
-                /*    log::error!(
-                        "{}: {}",
-                        self.dbg,
-                        format!(" i:{key_i} key:{key} key is out of range! keys:{:?} query:{:?}", keys, &query)
-                    );*/
-        //            panic!("{}", format!("{} i:{key_i} key:{key} key is out of range! keys:{:?} query:{:?}", &self.dbg, keys, &query));
-                    return vec![*keys.first().unwrap()];
-                } else if keys.last().unwrap() < key {
-                    // ключ вышел за пределы значений
-                /*    log::error!(
-                        "{}: {}",
-                        self.dbg,
-                        format!(" i:{key_i} key:{key} key is out of range! keys:{:?} query:{:?}", keys, &query)
-                    );*/
-        //            panic!("{}", format!("{}  i:{key_i} key:{key} key is out of range! keys:{:?} query:{:?}", &self.dbg, keys, &query));
-                    return vec![*keys.last().unwrap()];
-                }
-                // пара значений, между которыми попадает ключ
-                let low_index = keys.partition_point(|x| x < key);
-                assert!(
-                    keys.len() > low_index,
-                    "{}",
-                    format!("{:?}, low_index:{low_index} key:{key}", keys)
-                );
-                vec![keys[low_index - 1], keys[low_index]]
-            })
-            .collect();
-    //    println!("pairs: {:?}", pairs);
-        // фильтруем данные, оставляя только те строки, которые содержат какое-либо значение из пар
-        let data: Vec<_> = data
-            .iter()
-            .filter(|v| {
-                for (c, v) in pairs.iter().zip(v.iter()) {
-                    if !c.contains(v) {
-                        return false;
-                    }
-                }
-                true
-            })
-            .collect();
-     //   println!("data: {:?}", data);        
+        let pairs: Vec<_> = query.iter().zip(keys).map(|(key, axis)| {
+            let i = axis.partition_point(|v| v < key);
+            let hi = i.min(axis.len() - 1);
+            let lo = if axis[hi] > *key { hi.saturating_sub(1) } else { hi };
+            &axis[lo..=hi]
+        }).collect();
+
+        // Выбираем только узлы интерполяции. Внутри общего префикса
+        // строки упорядочены по следующей координате.
+        fn select<'a>(
+            rows: &'a [Vec<f64>], pairs: &[&[f64]], column: usize, out: &mut Vec<&'a Vec<f64>>,
+        ) {
+            let Some((axis, rest)) = pairs.split_first() else {
+                out.extend(rows);
+                return;
+            };
+            for &key in *axis {
+                let start = rows.partition_point(|row| row[column] < key);
+                let end = rows.partition_point(|row| row[column] <= key);
+                select(&rows[start..end], rest, column + 1, out);
+            }
+        }
+        let mut selected = Vec::new();
+        select(data, &pairs, 0, &mut selected);
+        let data = selected;
         // расчитываем дельту для каждого индекса
         let keys_and_delta: Vec<_> = query
             .iter()

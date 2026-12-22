@@ -11,7 +11,7 @@ use std::{num::ParseFloatError, str::FromStr, sync::OnceLock};
 
 pub struct Cache<T> {
     dbg: Dbg,
-    // таблица данных в виде одного непрерывного вектора
+    // Значения без ключевых столбцов, построчно в порядке осей
     flat_table: OnceLock<Vec<T>>,
     // отсортированные вектора ключей, заполняются из таблицы при инициализации
     keys: OnceLock<Vec<Vec<T>>>,
@@ -59,53 +59,37 @@ impl<T: PartialOrd> Cache<T> {
         let cols_count = vals[0].len();
         assert!(cols_count > 1);
 
-        // 1. Извлекаем уникальные значения по всем колонкам таблицы
-        let all_keys: Vec<Vec<T>> = (0..cols_count)
-            .map(|i| {
-                let mut data: Vec<_> = vals.iter().map(|v| v[i].clone()).collect();
-                data.sort_by(|a, b| a.partial_cmp(b).unwrap());
-                data.dedup();
-                data
-            })
-            .collect();
-
-        // 2. Сразу формируем пары (минимум, максимум) для каждого столбца
-        let ranges: Vec<(T, T)> = all_keys
-            .iter()
-            .map(|col_data| {
-                assert!(!col_data.is_empty(), "Table column cannot be empty");
-                (col_data.first().unwrap().clone(), col_data.last().unwrap().clone())
-            })
-            .collect();
-
-        self.columns_ranges
-            .set(ranges)
-            .map_err(|_| Error::new("Cache", "init").err("columns_ranges error"))?;
-
-        // 3. Автоматический анализ: вычисляем, сколько первых колонок образуют декартову сетку
-        let mut detected_keys_count = 0;
-        let mut current_product = 1;
+        // 1. Определяем оси по прежнему правилу декартова произведения.
+        // В keys остаются только уникальные значения без буфера на всю колонку.
         let total_rows = vals.len();
-
+        let mut keys = Vec::new();
+        let mut ranges = Vec::with_capacity(cols_count);
+        let mut current_product = 1;
         for i in 0..cols_count {
-            current_product *= all_keys[i].len();
+            let mut data: Vec<_> = vals.iter().map(|v| v[i].clone()).collect();
+            data.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let mut axis = Vec::new();
+            for value in data {
+                if axis.last() != Some(&value) {
+                    axis.push(value);
+                }
+            }
+            ranges.push((axis[0].clone(), axis.last().unwrap().clone()));
+            current_product *= axis.len();
+            keys.push(axis);
             if current_product == total_rows {
-                detected_keys_count = i + 1;
                 break;
             }
         }
 
-        if detected_keys_count == 0 || detected_keys_count >= cols_count {
+        let detected_keys_count = keys.len();
+        if current_product != total_rows || detected_keys_count >= cols_count {
             return Err(Error::new("Cache", "init").err(
                 "Failed to detect valid ND-Grid. Ensure keys are at the beginning and form a complete Cartesian product."
             ));
         }
 
-        // Усекаем all_keys, оставляя только оси-ключи для метода get
-        let mut keys = all_keys;
-        keys.truncate(detected_keys_count);
-
-        // 4. Сортируем исходную таблицу лексикографически по колонкам-ключам
+        // 2. Сортируем исходную таблицу лексикографически по колонкам-ключам
         vals.sort_by(|a, b| {
             for i in 0..detected_keys_count {
                 match a[i].partial_cmp(&b[i]) {
@@ -116,13 +100,38 @@ impl<T: PartialOrd> Cache<T> {
             std::cmp::Ordering::Equal
         });
 
-        // 5. Рассчитываем многомерные шаги (strides) для осей-ключей
+        // 3. Рассчитываем многомерные шаги (strides) для осей-ключей
         let mut strides = vec![1; detected_keys_count];
         for i in (0..detected_keys_count - 1).rev() {
             strides[i] = strides[i + 1] * keys[i + 1].len();
         }
 
-        let flat_table: Vec<T> = vals.into_iter().flatten().collect();
+        // 4. Диапазоны сохраняют исходную нумерацию столбцов для disp().
+        // Первая строка задаёт начальные границы, остальные уточняют их
+        // при переносе значений в плоскую таблицу.
+        let output_len = cols_count - detected_keys_count;
+        let mut flat_table = Vec::with_capacity(total_rows * output_len);
+        let mut rows = vals.into_iter();
+        for value in rows.next().unwrap().into_iter().skip(detected_keys_count) {
+            ranges.push((value.clone(), value.clone()));
+            flat_table.push(value);
+        }
+        for row in rows {
+            let mut values = row.into_iter().skip(detected_keys_count);
+            for (min, max) in &mut ranges[detected_keys_count..] {
+                let value = values.next().unwrap();
+                if value.partial_cmp(&*min).unwrap().is_lt() {
+                    *min = value.clone();
+                } else if value.partial_cmp(&*max).unwrap().is_gt() {
+                    *max = value.clone();
+                }
+                flat_table.push(value);
+            }
+        }
+
+        self.columns_ranges
+            .set(ranges)
+            .map_err(|_| Error::new("Cache", "init").err("columns_ranges error"))?;
 
         self.flat_table
             .set(flat_table)
@@ -250,12 +259,10 @@ impl Cache<f64> {
                 continue;
             }
 
-            // Корректный расчет смещения для N-мерного куба со strides
-            let row_start = target_row_idx * cols_count;
-
-            // Заполнение оставшихся столбцов (начиная со смещения query_len)
+            // strides задают номер строки, её ширина не включает ключи.
+            let row_start = target_row_idx * output_len;
             for out_idx in 0..output_len {
-                output[out_idx] += flat_table[row_start + total_keys_count + out_idx] * row_weight;
+                output[out_idx] += flat_table[row_start + out_idx] * row_weight;
             }
         }
 

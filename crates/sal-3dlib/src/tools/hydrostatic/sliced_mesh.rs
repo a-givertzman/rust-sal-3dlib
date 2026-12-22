@@ -107,34 +107,11 @@ impl SlicedMesh {
             return (0.0, 0.0);
         }
 
-        let mut area = 0.0;
-        let mut sx = 0.0;
-        let mut sy = 0.0;
-        let mut ix_0 = 0.0;
-        let mut iy_0 = 0.0;
-
-        for edge in edges {
-            let (x1, y1) = (edge[0].x, edge[0].y);
-            let (x2, y2) = (edge[1].x, edge[1].y);
-
-            let f = x1 * y2 - x2 * y1;
-            area += f;
-            sx += (y1 + y2) * f;
-            sy += (x1 + x2) * f;
-            ix_0 += (y1 * y1 + y1 * y2 + y2 * y2) * f;
-            iy_0 += (x1 * x1 + x1 * x2 + x2 * x2) * f;
+        let mut line = WaterlineMoments::default();
+        for &[a, b] in edges {
+            line.add(a, b);
         }
-
-        let area = area / 2.0;
-        if area.abs() < 1e-10 { return (0.0, 0.0); }
-
-        let cy = sx / (6.0 * area);
-        let cx = sy / (6.0 * area);
-
-        let ix = (ix_0 / 12.0).abs() - area.abs() * cy * cy;
-        let iy = (iy_0 / 12.0).abs() - area.abs() * cx * cx;
-
-        (ix, iy)
+        line.finish(|| Vec3::ZERO).2
     }
 
     pub fn waterline_size(&self) -> (f64, f64) {
@@ -196,5 +173,41 @@ impl SlicedMesh {
                 z_max.max(p1.z).max(p2.z).max(p3.z)
             ));
         (x_max - x_min, y_max - y_min, z_max - z_min)
+    }
+}
+
+
+/// Ориентированные интегралы ватерлинии. Знак площади сохраняется
+/// до суммирования слоя, в том числе при обратном обходе всей сетки.
+#[derive(Default)]
+pub(super) struct WaterlineMoments {
+    area2: f64,
+    sx: f64,
+    sy: f64,
+    ix: f64,
+    iy: f64,
+}
+
+impl WaterlineMoments {
+    #[inline]
+    pub(super) fn add(&mut self, a: Vec3, b: Vec3) {
+        let f = a.x * b.y - b.x * a.y;
+        self.area2 += f;
+        self.sx += (a.y + b.y) * f;
+        self.sy += (a.x + b.x) * f;
+        self.ix += (a.y * a.y + a.y * b.y + b.y * b.y) * f;
+        self.iy += (a.x * a.x + a.x * b.x + b.x * b.x) * f;
+    }
+
+    pub(super) fn finish(self, degenerate_center: impl FnOnce() -> Vec3) -> (f64, Vec3, (f64, f64)) {
+        let area = self.area2 / 2.;
+        if area.abs() < 1e-10 {
+            return (0., degenerate_center(), (0., 0.));
+        }
+        let cy = self.sx / (6. * area);
+        let cx = self.sy / (6. * area);
+        let ix = (self.ix / 12.).abs() - area.abs() * cy * cy;
+        let iy = (self.iy / 12.).abs() - area.abs() * cx * cx;
+        (area, Vec3::new(cx, cy, 0.), (ix, iy))
     }
 }

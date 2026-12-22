@@ -59,8 +59,12 @@ pub fn draught_steps(
     let mut result = vec![];
     let max_dx = (aabb.maxs.x - center.x).max(center.x - aabb.mins.x);
     let max_dy = (aabb.maxs.y - center.y).max(center.y - aabb.mins.y);
-    let max_dz = max_dx * max_trim.to_radians().tan().abs()
-        + max_dy * max_heel.to_radians().tan().abs() * max_trim.to_radians().cos();
+    // n · (P - center) = draught * n.z. Границы берём по проекции
+    // полуразмеров AABB на ту же нормаль, что и при рассечении.
+    let n = position(&center, max_heel, max_trim, 0.)
+        .inverse()
+        .transform_vector(Vec3::Z);
+    let max_dz = (max_dx * n.x.abs() + max_dy * n.y.abs()) / n.z;
     let delta_z = aabb.maxs.z - aabb.mins.z;
     let min_z = -max_dz;
     let max_z = delta_z + max_dz;

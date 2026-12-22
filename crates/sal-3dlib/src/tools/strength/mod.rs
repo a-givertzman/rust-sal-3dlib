@@ -1,5 +1,7 @@
 mod hull;
 mod slice;
+#[cfg(test)]
+mod previous;
 use std::sync::Arc;
 
 pub use hull::*;

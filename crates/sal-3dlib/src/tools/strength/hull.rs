@@ -41,7 +41,7 @@ impl HullSlicer {
 
             let end_idx = match x_coords.binary_search_by(|x| x.partial_cmp(&t_max).unwrap()) {
                 Ok(idx) => idx,
-                Err(idx) => idx,
+                Err(idx) => idx.saturating_sub(1),
             }.min(n_stations - 1);
 
             for i in start_idx..=end_idx {

@@ -2,6 +2,22 @@ use super::SlicedMesh;
 use parry3d_f64::{math::*, shape::TriMesh};
 use rustc_hash::FxHashMap;
 
+pub(super) const ABOVE_EPS: f64 = 1e-7;
+
+/// Внутри допуска проецируем вершину на плоскость, включая границу.
+#[inline]
+pub(super) fn waterline_offset(distance: f64) -> f64 {
+    distance * f64::from(u8::from(distance.abs() <= ABOVE_EPS))
+}
+
+/// Одно расстояние для классификации вершины и интерполяции ребра.
+/// В пределах допуска на плоскость переносится и сама вершина.
+#[inline]
+pub(super) fn waterline_vertex(p: Vec3, normal: Vec3, distance: f64) -> (Vec3, f64) {
+    let offset = waterline_offset(distance);
+    (p - normal * offset, distance - offset)
+}
+
 #[derive(Clone, Debug)]
 pub struct Plane {
     pub normal: Vec3,
@@ -33,9 +49,9 @@ impl Plane {
         let vertices = mesh.vertices();
         let indices = mesh.indices();
 
-        let distances: Vec<f64> = vertices
+        let projected: Vec<_> = vertices
             .iter()
-            .map(|v| self.distance(&Vec3::new(v.x, v.y, v.z)))
+            .map(|&v| waterline_vertex(v, self.normal, self.distance(&v)))
             .collect();
 
         let mut submerged_triangles = Vec::with_capacity(indices.len());
@@ -47,14 +63,10 @@ impl Plane {
         for face in indices {
             let idx = [face[0] as usize, face[1] as usize, face[2] as usize];
 
-            let d = [distances[idx[0]], distances[idx[1]], distances[idx[2]]];
-            let v = [
-                Vec3::new(vertices[idx[0]].x, vertices[idx[0]].y, vertices[idx[0]].z),
-                Vec3::new(vertices[idx[1]].x, vertices[idx[1]].y, vertices[idx[1]].z),
-                Vec3::new(vertices[idx[2]].x, vertices[idx[2]].y, vertices[idx[2]].z),
-            ];
-
-            let above_mask = [d[0] > 1e-7, d[1] > 1e-7, d[2] > 1e-7];
+            let [(a, da), (b, db), (c, dc)] = idx.map(|i| projected[i]);
+            let v = [a, b, c];
+            let d = [da, db, dc];
+            let above_mask = d.map(|distance| distance > 0.);
             let above_count = above_mask.iter().filter(|&&a| a).count();
 
             match above_count {

@@ -1,10 +1,12 @@
 mod hydrostatics;
 mod plane;
 mod sliced_mesh;
+mod steps;
 
 pub use hydrostatics::*;
 pub use plane::*;
 pub use sliced_mesh::*;
+pub use steps::*;
 
 use parry3d_f64::glamx::DQuat;
 use parry3d_f64::math::*;
